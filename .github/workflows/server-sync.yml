@@ -1,0 +1,40 @@
+name: Refresh official server clock data
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/refresh-servers.py'
+      - '.github/workflows/server-sync.yml'
+  schedule:
+    - cron: '2-57/5 * * * *'
+permissions:
+  contents: write
+concurrency:
+  group: server-data-refresh
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v6
+      - name: Fetch and validate public server list
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Dedicated generated-data branch; source branch is never modified.
+          prior=""
+          if git fetch --no-tags origin refs/heads/server-data; then
+            prior="$(git rev-parse FETCH_HEAD)"
+            git show "$prior:servers.json" > "$RUNNER_TEMP/previous.json"
+          fi
+          python3 scripts/refresh-servers.py --previous "$RUNNER_TEMP/previous.json" --out "$RUNNER_TEMP/servers.json"
+          blob="$(git hash-object -w "$RUNNER_TEMP/servers.json")"
+          tree="$(printf '100644 blob %s\tservers.json\n' "$blob" | git mktree)"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          commit="$(git commit-tree "$tree" -m 'Update official server clock snapshot')"
+          # A single rolling snapshot avoids thousands of commits per month.
+          # The lease protects against overwriting a concurrent update.
+          git push --force-with-lease="refs/heads/server-data:$prior" origin "$commit:refs/heads/server-data"
