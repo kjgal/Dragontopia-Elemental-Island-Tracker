@@ -29,7 +29,7 @@ let reported={...hypoth,open:{g:E.game(151,'12:00'),method:'reported'}};
 let est=E.anchoredEstimate(reported,now);assert.equal(est.state,'open');assert.equal(est.assumed,true);assert.equal(est.basis,'reported-phase');assert.equal(E.predict(reported,now).state,'unknown');assert.equal(reported.sync.g,E.game(151,'14:30'));
 let reportedClose={...hypoth,close:{g:E.game(153,'00:00'),method:'reported'}};assert.equal(E.anchoredEstimate(reportedClose,now).state,'open');
 console.log('Passed: one same-server reported opening or closure supports a labeled duration estimate without changing clock.');
-const observations=[[152,'04:26',1],[154,'18:28',0],[155,'02:21',0],[155,'03:02',1],[157,'04:45',1],[163,'17:33',0],[164,'05:42',1],[167,'04:59',1],[169,'16:04',1],[169,'16:53',0],[170,'03:02',0],[170,'04:57',1],[175,'16:23',1],[175,'16:50',0],[176,'04:57',0],[176,'05:09',1]];
+const observations=[[152,'04:26',1],[154,'18:28',0],[155,'02:21',0],[155,'03:02',1],[157,'04:45',1],[163,'17:33',0],[164,'05:42',1],[167,'04:59',1],[169,'16:04',1],[169,'16:53',0],[170,'03:02',0],[170,'04:57',1],[175,'16:23',1],[175,'16:50',0],[176,'04:57',0],[176,'05:09',1],[178,'12:30',1]];
 for(const [d,t,open] of observations){const model=E.fieldState(E.game(d,t));assert.ok(model.endsWith('-window')||model===(open?'open':'closed'),d+' '+t+' '+model);console.log('Field observation:',d,t,open?'open':'closed',model)}
 const fconfig={dayMinutes:110.5,research:true},fnow=E.FIELD.anchor.at,fs={config:fconfig,sync:{...E.FIELD.anchor}};
 let forecast=E.fieldForecast(fs,fnow);assert.equal(forecast.state,'open');assert.equal(forecast.transition,null);assert.equal(forecast.windows.length,5);
@@ -44,4 +44,31 @@ let restart=E.reconcile({...fs,feed:{day:177,at:fnow},offline:true},{day:176,at:
 let outdated=E.reconcile({...fs,feed:{day:176,at:fnow}},{day:176,at:fnow-1000});assert.deepEqual(outdated,{});
 assert.equal(E.fieldForecast({...fs,needsSync:true},fnow).stale,true);
 assert.ok(E.fieldForecast(fs,fnow+6*3600000).uncertainty>forecast.uncertainty);
-console.log('Passed all 16 field observations, estimated transition bounds, day 150, midnight, local departure buffer, 4-hour reopening, stale data, clock correction, rollback and rate estimation.');
+console.log('Passed all 17 direct field observations, estimated transition bounds, day 150, midnight, local departure buffer, 4-hour reopening, stale data, clock correction, rollback and rate estimation.');
+
+// Preserve the ambiguous timer and use verified shield points for phase.
+assert.equal(E.FIELD.observations.length,17);
+assert.deepEqual(E.FIELD.close,[983,1010]);
+assert.equal(E.fieldState(E.game(178,'12:30')),'open');
+const timer=E.timerAssessment();
+assert.deepEqual(E.display(timer.expiry),{day:178,time:'11:37'});
+assert.equal(timer.contradictedIfClosure,true);
+assert.equal(timer.usedAsTransition,false);
+assert.ok(timer.impliedRate[0]>88&&timer.impliedRate[1]<92);
+assert.ok(timer.expectedSeconds[0]>104*60+10);
+for(const [d,t,open] of observations){const model=E.fieldState(E.game(d,t));assert.ok(model.endsWith('-window')||model===(open?'open':'closed'))}
+const b=(day,minute,uncertainty=60)=>({day,at:now+minute*60000,uncertainty});
+const first=E.learnRate({boundary:b(176,0)},b(177,90));
+assert.equal(first.autoRate,110.5,'single anomaly may not set rate');
+assert.ok(first.rateBounds[0]<=88,'one anomaly increases uncertainty');
+const second=E.learnRate({...first,boundary:b(177,90)},b(178,180));
+assert.ok(Math.abs(second.autoRate-90)<0.01,'consistent rollover intervals can recalibrate');
+assert.ok(second.rateBounds[0]<=90&&second.rateBounds[1]>=90);
+const jitter=E.learnRate({...first,boundary:b(177,90)},b(178,200));
+assert.equal(jitter.autoRate,110.5,'inconsistent intervals may not set rate');
+const skipped=E.learnRate({...first,boundary:b(177,90)},b(179,270));
+assert.equal(skipped.rateHistory.length,1,'skipped day must not create fake rollover');
+const adaptive={...fs,config:{dayMinutes:90,research:true,rateBounds:second.rateBounds},sync:{g:E.game(178,'12:30'),at:now,uncertainty:60}};
+assert.equal(E.fieldForecast(adaptive,now).state,'open');
+assert.ok(E.clockUncertainty({...fs,rateBounds:[88,112]},fnow+3600000)>E.clockUncertainty(fs,fnow+3600000));
+console.log('Passed: historical timer conflict, 17 confirmed observations, adaptive clock uncertainty, repeated rate evidence, conflicting rates, skipped rollover and adaptive forecast.');

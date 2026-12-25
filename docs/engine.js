@@ -71,14 +71,70 @@ function scenarios(s,now){
  return {phases,candidates,chosen:choice==null?null:candidates.find(c=>c.phase===choice),conflict:phases.length===0};
 }
 // Server 6583, field observations through 2026-12-24. Bounds are empirical, not guarantees.
-const FIELD={rate:110.5,minRate:109,maxRate:112,anchor:{g:game(176,'05:09'),at:Date.parse('2026-12-24T18:11:00Z'),source:'witnessed',uncertainty:60},close:[983,1010],open:[180,309]};
+// Preserve all direct map observations independently of timer reports.
+const FIELD_OBSERVATIONS=[
+ [152,'04:26',1],[154,'18:28',0],[155,'02:21',0],[155,'03:02',1],
+ [157,'04:45',1],[163,'17:33',0],[164,'05:42',1],[167,'04:59',1],
+ [169,'16:04',1],[169,'16:53',0],[170,'03:02',0],[170,'04:57',1],
+ [175,'16:23',1],[175,'16:50',0],[176,'04:57',0],[176,'05:09',1],
+ [178,'12:30',1]
+].map(([day,time,open])=>({day,time,g:game(day,time),open:!!open,source:day===178?'independent-confirmation':'map'}));
+const FIELD_TIMERS=[{day:177,time:'13:00',g:game(177,'13:00'),seconds:104*60+10,kind:'unverified',source:'player-report'}];
+// Closing-day direct observations constrain the recurring transition. The timer
+// is not a confirmed shield transition or a wall-clock anchor.
+const closingSamples=FIELD_OBSERVATIONS.filter(o=>mod(o.g,CYCLE)<DAY);
+const FIELD={rate:110.5,minRate:109,maxRate:112,anchor:{g:game(176,'05:09'),at:Date.parse('2026-12-24T18:11:00Z'),source:'witnessed',uncertainty:60},close:[
+ Math.max(...closingSamples.filter(o=>o.open).map(o=>mod(o.g,DAY))),
+ Math.min(...closingSamples.filter(o=>!o.open).map(o=>mod(o.g,DAY)))
+],open:[180,309],observations:FIELD_OBSERVATIONS,timers:FIELD_TIMERS};
+function timerAssessment(report=FIELD_TIMERS[0],config={dayMinutes:FIELD.rate,research:true}){
+ const c=clock(config),base=report.g-mod(report.g,CYCLE),next=base+FIELD.close[0]+CYCLE*(mod(report.g,CYCLE)>=FIELD.close[0]?1:0);
+ const end=next+FIELD.close[1]-FIELD.close[0],expiry=c.toGame(c.toReal(report.g)+report.seconds);
+ const laterOpen=FIELD_OBSERVATIONS.find(o=>o.open&&o.g>report.g&&o.g<next&&o.day===display(next).day);
+ return {expiry,expectedSeconds:[c.toReal(next)-c.toReal(report.g),c.toReal(end)-c.toReal(report.g)],
+  impliedRate:[report.seconds/60*DAY/(end-report.g),report.seconds/60*DAY/(next-report.g)],
+  contradictedIfClosure:!!laterOpen&&laterOpen.g>expiry,kind:report.kind,usedAsTransition:false};
+}
+function rateFraction(s){
+ if(!s.config?.research)return 0.005;
+ const rate=s.config.dayMinutes,b=s.config.rateBounds??s.rateBounds??[FIELD.minRate,FIELD.maxRate];
+ return Math.max(0.005,Math.abs(rate-b[0])/rate,Math.abs(b[1]-rate)/rate);
+}
+// Keep wall-clock rollover intervals, not only their midpoint. A single
+// surprising interval widens uncertainty; two consecutive compatible intervals
+// are required before moving the rate away from the prior research range.
+function learnRate(s,b){
+ let previous=(s.rateHistory??[]).filter(x=>x.day<b.day&&Number.isFinite(x.at)&&Number.isFinite(x.uncertainty));
+ if(s.boundary&&s.boundary.day===b.day-1&&!previous.some(x=>x.day===s.boundary.day))previous.push({...s.boundary,uncertainty:Number.isFinite(s.boundary.uncertainty)?s.boundary.uncertainty:300});
+ previous.sort((a,z)=>a.day-z.day);
+ if(previous.length&&previous.at(-1).day!==b.day-1)previous=[];
+ const history=[...previous,b].slice(-5),intervals=[];
+ for(let i=1;i<history.length;i++){
+  const a=history[i-1],z=history[i],mid=(z.at-a.at)/60000,err=(a.uncertainty+z.uncertainty)/60;
+  if(z.day===a.day+1&&mid>0&&mid-err>0)intervals.push({mid,lo:mid-err,hi:mid+err});
+ }
+ const priorRate=s.autoRate??FIELD.rate, priorBounds=s.rateBounds??[FIELD.minRate,FIELD.maxRate],last=intervals.at(-1);
+ if(!last)return {rateHistory:history,autoRate:s.autoRate,rateBounds:s.rateBounds};
+ let rate=priorRate,bounds=[Math.min(priorBounds[0],last.lo),Math.max(priorBounds[1],last.hi)];
+ const recent=intervals.slice(-2);
+ if(recent.length===2){
+  const lo=Math.max(...recent.map(x=>x.lo)),hi=Math.min(...recent.map(x=>x.hi));
+  if(lo<=hi){
+   // A 2-day span supplies a less jitter-sensitive measurement.
+   const a=history.at(-3),z=history.at(-1),mid=(z.at-a.at)/120000,err=(a.uncertainty+z.uncertainty)/120;
+   const spanLo=Math.max(lo,mid-err),spanHi=Math.min(hi,mid+err);
+   if(spanLo<=spanHi){rate=(spanLo+spanHi)/2;bounds=[Math.max(0.01,Math.min(spanLo,rate-1.5)),Math.max(spanHi,rate+1.5)];}
+  }
+ }else if(last.mid>=FIELD.minRate&&last.mid<=FIELD.maxRate)rate=last.mid;
+ return {rateHistory:history,autoRate:rate,rateBounds:bounds};
+}
 function fieldState(g){
  const t=mod(g,CYCLE),c=FIELD.close,o=FIELD.open.map(x=>x+DAY);
  return t>=c[0]&&t<=c[1]?'closing-window':t>c[1]&&t<o[0]?'closed':t>=o[0]&&t<=o[1]?'opening-window':'open';
 }
 function clockUncertainty(s,now){
  if(!s.sync)return Infinity;
- let elapsedSec=Math.abs(elapsed(s.sync,now)),drift=elapsedSec*(s.config?.research?1.5/109:0.005);
+ let elapsedSec=Math.abs(elapsed(s.sync,now)),drift=elapsedSec*rateFraction(s);
  return (s.sync.uncertainty??0)+drift;
 }
 // Fresh day reports constrain clock phase, not HH:MM. Rollover intervals give a much tighter anchor.
@@ -91,18 +147,14 @@ function reconcile(s,reading){
  const start=c.toReal((reading.day-1)*DAY),end=start+c.total;
  if(prev&&reading.day===prev.day+1&&delta>0&&delta<=10*60000&&!s.offline&&!prior?.pauseAt){
   const b={day:reading.day,at:(prev.at+at)/2,uncertainty:delta/2000};
-  let rate=s.autoRate;
-  if(s.boundary&&b.day===s.boundary.day+1&&!s.configOverride){
-   const measured=(b.at-s.boundary.at)/60000;
-   if(measured>=109&&measured<=112)rate=measured;
-  }
-  return {...patch,boundary:b,autoRate:rate,sync:{g:(b.day-1)*DAY,at:b.at,source:'rollover',uncertainty:b.uncertainty,downtime:0},drift:false,direct:undefined};
+  const learned=s.configOverride?{}:learnRate(s,b);
+  return {...patch,boundary:b,...learned,sync:{g:(b.day-1)*DAY,at:b.at,source:'rollover',uncertainty:b.uncertainty,downtime:0},drift:false,direct:undefined};
  }
  const estimated=prior?c.toReal(prior.g)+elapsed(prior,at):NaN;
  const uncertainty=prior?clockUncertainty(s,at):Infinity;
  const low=Math.max(start,estimated-uncertainty),high=Math.min(end,estimated+uncertainty);
  if(!prior||reset||s.offline||prior.pauseAt||!Number.isFinite(estimated)||low>=high){
-  return {...patch,boundary:undefined,direct:undefined,drift:!!prior,sync:{g:c.toGame((start+end)/2),at,source:'day-range',uncertainty:c.total/2,downtime:0}};
+  return {...patch,boundary:undefined,...(reset||s.offline||prior?.pauseAt?{rateHistory:undefined,rateBounds:undefined,autoRate:undefined}:{}),direct:undefined,drift:!!prior,sync:{g:c.toGame((start+end)/2),at,source:'day-range',uncertainty:c.total/2,downtime:0}};
  }
  // Do not perpetually re-anchor a precise extrapolated reading just because the API has a new timestamp.
  if(estimated-uncertainty>=start&&estimated+uncertainty<=end)return patch;
@@ -113,7 +165,7 @@ function fieldForecast(s,now){
  if(!s.sync||!c)return null;
  const r=predict({...s,open:null,close:null,direct:null},now),g=r.g,phase=mod(g,CYCLE),base=g-phase;
  const uncertainty=clockUncertainty(s,now),local=x=>now+(c.toReal(x)-c.toReal(g))*1000;
- const toWindow=(a,b)=>{const mid=(a+b)/2,extra=uncertainty*1000+Math.abs(local(mid)-now)*(s.config.research?1.5/109:0.005);return {early:local(a)-extra,late:local(b)+extra,mid:local(mid)}};
+ const toWindow=(a,b)=>{const mid=(a+b)/2,extra=uncertainty*1000+Math.abs(local(mid)-now)*rateFraction(s);return {early:local(a)-extra,late:local(b)+extra,mid:local(mid)}};
  const close0=base+FIELD.close[0],close1=base+FIELD.close[1],open0=base+DAY+FIELD.open[0],open1=base+DAY+FIELD.open[1];
  // The midpoint gives a useful countdown. Always expose the full uncertainty interval.
  const closeMid=(close0+close1)/2,openMid=(open0+open1)/2;
@@ -122,7 +174,7 @@ function fieldForecast(s,now){
  // A clock or transition window straddling the present cannot substantiate either status.
  const rangeC=toWindow(close0,close1),rangeO=toWindow(open0,open1),prevO=toWindow(open0-CYCLE,open1-CYCLE),nextCWindow=toWindow(nextC,nextC+close1-close0),nextOWindow=toWindow(nextO,nextO+open1-open0);
  const inWindow=w=>w.early<=now&&w.late>=now;
- const witnessed=s.sync.source==='witnessed'&&now>=FIELD.anchor.at&&g>=FIELD.anchor.g&&g<game(178,'16:23');
+ const witnessed=s.sync.source==='witnessed'&&now>=FIELD.anchor.at&&g>=FIELD.anchor.g&&g<game(178,'00:00')+FIELD.close[0];
  const transition=inWindow(rangeC)?'closing':(!witnessed&&(inWindow(rangeO)||inWindow(prevO)))?'opening':null;
  const targetWindow=transition==='closing'?rangeC:transition==='opening'?(inWindow(prevO)?prevO:rangeO):state==='open'?nextCWindow:nextOWindow;
  const activeClose=transition==='closing'?rangeC:nextCWindow,activeOpen=transition==='opening'?(inWindow(prevO)?prevO:rangeO):nextOWindow;
@@ -130,6 +182,6 @@ function fieldForecast(s,now){
  const windows=[];for(let i=0;i<5;i++){const a=nextO+i*CYCLE,b=a+close0+CYCLE-open0;windows.push({day:display(a).day,openWindow:toWindow(a,a+open1-open0),closeWindow:toWindow(b,b+close1-close0)})}
  return {...r,state,transition,stale,full:true,field:true,uncertainty,target:Math.max(now,transition?targetWindow.late:targetWindow.mid),targetWindow,nextOpen:activeOpen.mid,nextClose:activeClose.mid,openWindow:activeOpen,closeWindow:activeClose,departure:activeClose.early-900000,windows};
 }
-const api={DAY,CYCLE,validClock,game,display,clock,elapsed,predict,mod,EST_OPEN,EST_DURATION,possiblePhases,hypothesis,scenarios,anchoredEstimate,FIELD,fieldState,fieldForecast,clockUncertainty,reconcile};
+const api={DAY,CYCLE,validClock,game,display,clock,elapsed,predict,mod,EST_OPEN,EST_DURATION,possiblePhases,hypothesis,scenarios,anchoredEstimate,FIELD,fieldState,fieldForecast,clockUncertainty,reconcile,timerAssessment,learnRate,rateFraction};
 if(typeof module!=='undefined')module.exports=api;else root.Engine=api;
 })(globalThis);
