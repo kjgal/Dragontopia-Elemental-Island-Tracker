@@ -84,3 +84,20 @@ assert.ok(Math.abs(recentForecast.nextClose-reportedTarget)<180000);
 assert.equal(E.display(E.game(229,'16:23')).day,229);
 assert.deepEqual(E.reconcile({config:fconfig,sync:recent},{day:228,at:recent.at-60000}),{});
 console.log('Passed: Day 228 observation, separately timestamped timer, retained cycle, and protection against old snapshots.');
+
+// Automatic outage pause and bounded recovery: freeze the clock, never learn a slower day through downtime.
+const t0=Date.parse('2026-12-29T03:00:00Z'),o={id:t0+120000,startEarliest:t0,startLatest:t0+120000,detectedAt:t0+360000};
+const initial={config:fconfig,sync:{g:E.game(228,'15:41'),at:t0-600000,downtime:0,uncertainty:60},feed:{day:228,at:t0},rateHistory:[{day:228,at:t0,uncertainty:60}],boundary:{day:228,at:t0,uncertainty:60}};
+const stopped={...initial,...E.pauseForOutage(initial,o)};
+assert.equal(stopped.sync.pauseAt,t0+60000);assert.equal(stopped.offline,true);assert.equal(stopped.rateHistory,undefined);
+assert.equal(E.predict(stopped,t0+360000).g,E.predict(stopped,t0+720000).g);
+const complete={...o,endEarliest:t0+360000,endLatest:t0+480000},freshReading={day:228,at:t0+480000};
+const recovery=E.recoverOutages(stopped,[complete],freshReading);
+assert.equal(recovery.changed,true);assert.equal(recovery.patch.offline,false);assert.equal(recovery.patch.sync.pauseAt,undefined);assert.equal(recovery.patch.sync.downtime,360);assert.equal(recovery.patch.sync.uncertainty,180);
+assert.equal(recovery.patch.boundary,undefined);assert.equal(recovery.patch.rateHistory,undefined);
+const recovered={...stopped,...recovery.patch};
+const rec=E.reconcile(recovered,freshReading);assert.equal(rec.offline,false);assert.notEqual(rec.sync?.source,'rollover');
+const noRepeat=E.recoverOutages({...recovered,...rec},[complete],{day:228,at:t0+600000});assert.equal(noRepeat.changed,false);
+const missed=E.recoverOutages(initial,[complete],freshReading);assert.equal(missed.patch.sync.downtime,360,'closed-browser outage history applies on return');
+let rollback=E.recoverOutages(stopped,[complete],{day:227,at:t0+480000});let rollbackRec=E.reconcile({...stopped,...rollback.patch},{day:227,at:t0+480000});assert.equal(E.display(rollbackRec.sync.g).day,227);assert.equal(rollbackRec.sync.source,'day-range');
+console.log('Passed: automatic pause, bounded outage recovery, closed-browser history, no duplicate downtime, rollback and rate-learning guard.');

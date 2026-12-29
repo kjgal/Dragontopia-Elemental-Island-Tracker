@@ -17,21 +17,47 @@ export function compact(samples,now){
  if(first){out.push(first);if(last!==first)out.push(last);}
  return out.slice(-48);
 }
+// A missing server is not evidence of downtime if the whole upstream roster is unhealthy.
+const MAX_REPORT_AGE=6*60000, MIN_MISSING_SPAN=4*60000, MIN_MISSING_POLLS=3;
+const validHistory=(arr,now)=>(Array.isArray(arr)?arr:[]).filter(x=>x&&Number.isFinite(x.endLatest)&&x.endLatest>=now-HISTORY).slice(-24);
 export function normalize(rows,old,now){
  if(!Array.isArray(rows))throw Error('Unexpected official feed');
- const prior=new Map((old?.servers??[]).map(x=>[x.SessionName.toLowerCase(),x])),result=new Map();
+ const prior=new Map((old?.servers??[]).map(x=>[x.SessionName.toLowerCase(),x])),current=new Map(),explicitOffline=new Set();
  for(const row of rows){
   const name=String(row.SessionName??row.Name??'').replace(/\s+-\s+\(v[^)]+\).*$/i,'').trim();if(!NAME.test(name))continue;
-  const day=Number(row.DayTime??row.DayNumber),at=millis(row.LastUpdated);
+  const key=name.toLowerCase(),day=Number(row.DayTime??row.DayNumber),at=millis(row.LastUpdated);
+  if(String(row.status??'').toLowerCase()==='offline'&&Number.isFinite(at)&&at<=now+60000&&now-at<=MAX_REPORT_AGE)explicitOffline.add(key);
   if(!Number.isInteger(day)||day<1||day>1000000||!Number.isFinite(at)||at<=0||at>now+60000)continue;
-  const key=name.toLowerCase(),p=prior.get(key);
-  if(result.get(key)?.LastUpdated>at)continue;
-  if(p&&p.LastUpdated>at){result.set(key,p);continue;}
-  result.set(key,{SessionName:name,DayTime:String(day),LastUpdated:at,status:row.status==='offline'?'offline':'online',readings:compact([...(p?.readings??[]),[day,at]],now)});
+  if(current.get(key)?.LastUpdated>at)continue;
+  current.set(key,{SessionName:name,DayTime:String(day),LastUpdated:at});
+ }
+ const fresh=[...current.entries()].filter(([k,r])=>!explicitOffline.has(k)&&now-r.LastUpdated<=MAX_REPORT_AGE);
+ // Ignore a failed or massively incomplete feed, never turn a feed outage into dozens of server outages.
+ const expected=[...prior.values()].filter(r=>r.status!=='offline').length;
+ if(!fresh.length||expected>=5&&fresh.length<Math.ceil(expected*0.6))throw Error('Official feed unavailable, stale or incomplete');
+ const result=new Map();
+ for(const [key,row] of current){
+  const p=prior.get(key);
+  if(explicitOffline.has(key)||now-row.LastUpdated>MAX_REPORT_AGE||p&&row.LastUpdated<p.LastUpdated||p&&p.status==='offline'&&row.LastUpdated<=p.LastUpdated)continue;
+  const outages=validHistory(p?.outages,now);
+  if(p?.outage){
+   const o=p.outage, endEarliest=Math.max(o.startEarliest,Math.min(p.checkedAt??now,row.LastUpdated)),endLatest=Math.max(endEarliest,now);
+   outages.push({...o,endEarliest,endLatest});
+  }
+  result.set(key,{...row,status:'online',checkedAt:now,readings:compact([...(p?.readings??[]),[Number(row.DayTime),row.LastUpdated]],now),outages:outages.slice(-24)});
+ }
+ for(const [key,p] of prior){
+  if(result.has(key))continue;
+  // Previously observed servers stay discoverable when absent. A last-seen timestamp is never fabricated.
+  if(!Number.isFinite(p.LastUpdated)||!p.SessionName)continue;
+  const missingSince=p.missingSince??now,distinct=!p.checkedAt||now>p.checkedAt;
+  const missingCount=(p.missingCount??0)+(distinct?1:0);
+  const confirmed=!!p.outage||explicitOffline.has(key)||missingCount>=MIN_MISSING_POLLS&&now-missingSince>=MIN_MISSING_SPAN;
+  const outage=p.outage??(confirmed?{id:missingSince,startEarliest:Math.min(p.LastUpdated,missingSince),startLatest:missingSince,detectedAt:now,reason:explicitOffline.has(key)?'reported-offline':'missing-or-stale'}:undefined);
+  result.set(key,{SessionName:p.SessionName,DayTime:p.DayTime,LastUpdated:p.LastUpdated,status:confirmed?'offline':'suspect',checkedAt:now,missingSince,missingCount,...(outage?{outage}:{}),readings:compact(p.readings??[],now),outages:validHistory(p.outages,now)});
  }
  const servers=[...result.values()].sort((a,b)=>a.SessionName.localeCompare(b.SessionName));
- if(!servers.length||!servers.some(r=>now-r.LastUpdated<=15*60000))throw Error('Official feed unavailable or stale');
- return {source:'wildcard-cloudflare',collectedAt:now,servers};
+ return {source:'wildcard-cloudflare',schema:2,collectedAt:now,servers};
 }
 const response=(obj,status=200)=>Response.json(obj,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 export class ClockStore{

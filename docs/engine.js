@@ -161,6 +161,45 @@ function reconcile(s,reading){
  if(estimated-uncertainty>=start&&estimated+uncertainty<=end)return patch;
  return {...patch,sync:{g:c.toGame((low+high)/2),at,source:'day-range',uncertainty:(high-low)/2,downtime:0},drift:estimated<start||estimated>=end,direct:undefined};
 }
+// Cloudflare outage intervals contain bounds, not exact stop or restart times.
+const validOutage=o=>o&&Number.isFinite(o.id)&&Number.isFinite(o.startEarliest)&&Number.isFinite(o.startLatest)&&o.startEarliest<=o.startLatest;
+function pauseForOutage(s,o){
+ if(!validOutage(o))return {};
+ const at=(o.startEarliest+o.startLatest)/2;
+ const patch={autoOutage:o,offline:true,needsSync:true,feedIssue:false,monitorState:'offline',boundary:undefined,rateHistory:undefined,direct:undefined};
+ if(s.sync&&(!s.sync.pauseAt||s.autoOutage))patch.sync={...s.sync,pauseAt:Math.max(s.sync.at,at)};
+ return patch;
+}
+function recoverOutages(s,outages,reading){
+ const valid=(Array.isArray(outages)?outages:[]).filter(o=>validOutage(o)&&Number.isFinite(o.endEarliest)&&Number.isFinite(o.endLatest)&&o.endEarliest<=o.endLatest&&o.endLatest>=o.startLatest).sort((a,b)=>a.endLatest-b.endLatest);
+ const handled=s.outageHandledAt??0,unseen=valid.filter(o=>o.endLatest>handled);
+ const affected=unseen.filter(o=>!s.sync||o.endLatest>s.sync.at);
+ const patch={monitorState:'online',autoOutage:undefined,outageHandledAt:Math.max(handled,...unseen.map(o=>o.endLatest)),offline:false,feedIssue:false};
+ if(!affected.length&&!s.autoOutage)return {patch,skipBefore:0,changed:false};
+ // Reset rollover brackets: never learn a slower clock from a shutdown or restart.
+ Object.assign(patch,{boundary:undefined,rateHistory:undefined,feed:undefined,direct:undefined,needsSync:false});
+ if(s.sync){
+  let sync={...s.sync};if(s.autoOutage)delete sync.pauseAt;
+  let extra=0,downtime=0;
+  for(const o of affected){
+   const start=(o.startEarliest+o.startLatest)/2;
+   const end=Math.min(reading.at,(o.endEarliest+o.endLatest)/2);
+   const overlap=Math.max(0,end-Math.max(start,sync.at));
+   downtime+=overlap/1000;
+   extra+=(o.startLatest-o.startEarliest+o.endLatest-o.endEarliest)/2000;
+  }
+  if(s.autoOutage&&!affected.some(o=>o.id===s.autoOutage.id)){
+   // History expired or missing: use the fresh day only, not a guessed exact clock.
+   const c=clock(s.config);
+   if(c&&reading.at>=sync.at)sync={g:c.toGame(c.toReal(game(reading.day,'00:00'))+c.total/2),at:reading.at,source:'day-range',uncertainty:c.total/2,downtime:0};
+  }else{
+   sync.downtime=(sync.downtime||0)+downtime;
+   sync.uncertainty=(sync.uncertainty??0)+extra;
+  }
+  patch.sync=sync;
+ }
+ return {patch,skipBefore:Math.max(reading.at,...affected.map(o=>o.endLatest)),changed:true};
+}
 function fieldForecast(s,now){
  const c=clock(s.config);
  if(!s.sync||!c)return null;
@@ -183,6 +222,6 @@ function fieldForecast(s,now){
  const windows=[];for(let i=0;i<5;i++){const a=nextO+i*CYCLE,b=a+close0+CYCLE-open0;windows.push({day:display(a).day,openWindow:toWindow(a,a+open1-open0),closeWindow:toWindow(b,b+close1-close0)})}
  return {...r,state,transition,stale,full:true,field:true,uncertainty,target:Math.max(now,transition?targetWindow.late:targetWindow.mid),targetWindow,nextOpen:activeOpen.mid,nextClose:activeClose.mid,openWindow:activeOpen,closeWindow:activeClose,departure:activeClose.early-900000,windows};
 }
-const api={DAY,CYCLE,validClock,game,display,clock,elapsed,predict,mod,EST_OPEN,EST_DURATION,possiblePhases,hypothesis,scenarios,anchoredEstimate,FIELD,fieldState,fieldForecast,clockUncertainty,reconcile,timerAssessment,learnRate,rateFraction};
+const api={DAY,CYCLE,validClock,game,display,clock,elapsed,predict,mod,EST_OPEN,EST_DURATION,possiblePhases,hypothesis,scenarios,anchoredEstimate,FIELD,fieldState,fieldForecast,clockUncertainty,reconcile,timerAssessment,learnRate,rateFraction,pauseForOutage,recoverOutages};
 if(typeof module!=='undefined')module.exports=api;else root.Engine=api;
 })(globalThis);
