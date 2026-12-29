@@ -1,5 +1,5 @@
 'use strict';
-const E=Engine,$=id=>document.getElementById(id),KEY='dragontopia-elemental-island-beta-v1',DEFAULT='EU-PVE-Dragontopia6583',BASE_RATE=110.5,FEED='https://raw.githubusercontent.com/kjgal/Dragontopia-Elemental-Island-Tracker/server-data/servers.json';
+const E=Engine,$=id=>document.getElementById(id),KEY='dragontopia-elemental-island-beta-v1',DEFAULT='EU-PVE-Dragontopia6583',BASE_RATE=110.5,CLOUD_FEED='https://dragontopia-server-sync.kjgal.workers.dev/servers.json',FEED='https://raw.githubusercontent.com/kjgal/Dragontopia-Elemental-Island-Tracker/server-data/servers.json';
 const defaultConfig={dayMinutes:BASE_RATE,research:true};
 let selectedMapState=null,reportKind="open";
 let db={server:DEFAULT,states:{}},knownServers=[DEFAULT],busy=false,lastFetch=0,demo='live',obsKind='close',clockModel='uniform',autoMessage='Checking the public server feed…';
@@ -33,11 +33,26 @@ function applyReading(s,reading,now){Object.assign(s,E.reconcile(effective(s),re
 async function fetchServer(force=false){
  if(busy||(!force&&Date.now()-lastFetch<90000))return;busy=true;lastFetch=Date.now();let server=db.server;
  autoMessage='Checking official server list…';text('autoMsg',autoMessage);$('autoSync').disabled=true;
- try{let list;try{const res=await fetch(FEED+'?v='+Math.floor(Date.now()/90000),{cache:'no-store',signal:AbortSignal.timeout(17000)});if(!res.ok)throw Error('Snapshot unavailable');const payload=await res.json();if(!Array.isArray(payload.servers))throw Error('Unexpected snapshot format');list=payload.servers;}catch{let res=await fetch('./servers.json',{cache:'no-store',signal:AbortSignal.timeout(12000)});if(!res.ok)throw Error('Snapshot unavailable');const payload=await res.json();list=payload.servers;}if(!Array.isArray(list))throw Error('Unexpected format');
- let matches=list.map(row=>({row,name:String(row.SessionName??row.Name??'').replace(/\s+-\s+\(v[^)]+\).*$/i,'').trim()})).filter(x=>nameValid(x.name));knownServers=matches.map(x=>x.name);if($('serverDialog').open)renderServers();
- if(server!==db.server)return;let entry=matches.find(x=>x.name.toLowerCase()===server.toLowerCase()),s=state(),now=Date.now();
+ try{
+ let best=null,known=new Set();
+ for(const [url,label] of [[CLOUD_FEED,'Cloudflare'],[FEED,'GitHub backup'],['./servers.json','bundled backup']]){
+  try{
+   const res=await fetch(url+'?v='+Math.floor(Date.now()/90000),{cache:'no-store',signal:AbortSignal.timeout(15000)});
+   if(!res.ok)continue;
+   const payload=await res.json();if(!Array.isArray(payload.servers))continue;
+   const matches=payload.servers.map(row=>({row,name:String(row.SessionName??row.Name??'').replace(/\s+-\s+\(v[^)]+\).*$/i,'').trim()})).filter(x=>nameValid(x.name));
+   matches.forEach(x=>known.add(x.name));
+   const entry=matches.find(x=>x.name.toLowerCase()===server.toLowerCase()),stamp=entry?sampleTime(entry.row.LastUpdated??entry.row.last_updated??entry.row.last_seen):NaN;
+   if(!best||entry&&(!best.entry||Number.isFinite(stamp)&&(!Number.isFinite(best.stamp)||stamp>best.stamp)))best={entry,stamp,label};
+   if(entry&&sample(entry.row,Date.now())){best={entry,stamp,label};break;}
+  }catch{/* Try the next public snapshot on failure or stale data. */}
+ }
+ if(!best)throw Error('All public snapshots unavailable');
+ knownServers=[...known];if($('serverDialog').open)renderServers();
+ if(server!==db.server)return;
+ const {entry,label}=best,s=state(),now=Date.now();
  if(!entry){autoMessage='Server not present in the official list. This does not confirm downtime.';s.feedIssue=true;save()}
- else{let reading=sample(entry.row,now);if(entry.row.status==='offline'){s.feedIssue=true;s.needsSync=!!s.sync;s.offline=true;save();autoMessage='Source reports server offline. Resynchronize after it returns.'}else if(!reading){autoMessage='Server snapshot is stale. Saved prediction continues; manual clock sync is optional.';s.feedIssue=true;save()}else{for(const item of entry.row.readings??[]){const [day,at]=item;if(Number.isInteger(day)&&day>=1&&day<=1000000&&Number.isFinite(at)&&at>Math.max(s.feed?.at??0,s.sync?.at??0)&&at<reading.at&&at>=now-12*3600000)applyReading(s,{day,at},now)}applyReading(s,reading,now);s.feedIssue=false;save();autoMessage=s.sync?.source==='rollover'?'Server day synced · clock estimated from rollover.':s.sync?.source==='day-range'?'Server day synced · clock range automatically corrected.':'Server day synced · saved clock cross-checked.'}}
+ else{let reading=sample(entry.row,now);if(reading&&entry.row.status==='offline'){s.feedIssue=true;s.needsSync=!!s.sync;s.offline=true;save();autoMessage='Source reports server offline. Resynchronize after it returns.'}else if(!reading){autoMessage='Server snapshot is stale. Saved prediction continues; manual clock sync is optional.';s.feedIssue=true;save()}else{for(const item of entry.row.readings??[]){const [day,at]=item;if(Number.isInteger(day)&&day>=1&&day<=1000000&&Number.isFinite(at)&&at>Math.max(s.feed?.at??0,s.sync?.at??0)&&at<reading.at&&at>=now-12*3600000)applyReading(s,{day,at},now)}applyReading(s,reading,now);s.feedIssue=false;save();autoMessage=label+' · '+(s.sync?.source==='rollover'?'Clock estimated from rollover.':s.sync?.source==='day-range'?'Clock range automatically corrected.':'Saved clock cross-checked.')}}
  }catch{if(server===db.server){state().feedIssue=true;save();autoMessage='Server snapshot unavailable. Saved estimate continues; manual sync is optional.'}}
  finally{busy=false;$('autoSync').disabled=false;text('autoMsg',autoMessage);render();if(server!==db.server)fetchServer(true)}
 }
