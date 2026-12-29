@@ -47,7 +47,7 @@ assert.ok(E.fieldForecast(fs,fnow+6*3600000).uncertainty>forecast.uncertainty);
 console.log('Passed all 17 direct field observations, estimated transition bounds, day 150, midnight, local departure buffer, 4-hour reopening, stale data, clock correction, rollback and rate estimation.');
 
 // Preserve the ambiguous timer and use verified shield points for phase.
-assert.equal(E.FIELD.observations.length,17);
+assert.equal(E.FIELD.observations.length,18);
 assert.deepEqual(E.FIELD.close,[983,1010]);
 assert.equal(E.fieldState(E.game(178,'12:30')),'open');
 const timer=E.timerAssessment();
@@ -72,3 +72,15 @@ const adaptive={...fs,config:{dayMinutes:90,research:true,rateBounds:second.rate
 assert.equal(E.fieldForecast(adaptive,now).state,'open');
 assert.ok(E.clockUncertainty({...fs,rateBounds:[88,112]},fnow+3600000)>E.clockUncertainty(fs,fnow+3600000));
 console.log('Passed: historical timer conflict, 17 confirmed observations, adaptive clock uncertainty, repeated rate evidence, conflicting rates, skipped rollover and adaptive forecast.');
+
+// The new open-state check and separate timer agree with the existing closure window.
+const recent=E.FIELD.latestAnchor,report=E.FIELD.timers[1];
+assert.equal(E.fieldState(recent.g),'open');
+assert.equal(E.fieldState(E.game(228,'15:41')),'open');
+const recentForecast=E.fieldForecast({config:fconfig,sync:recent},recent.at);
+const reportedTarget=report.at+report.seconds*1000;
+assert.equal(recentForecast.state,'open');
+assert.ok(Math.abs(recentForecast.nextClose-reportedTarget)<180000);
+assert.equal(E.display(E.game(229,'16:23')).day,229);
+assert.deepEqual(E.reconcile({config:fconfig,sync:recent},{day:228,at:recent.at-60000}),{});
+console.log('Passed: Day 228 observation, separately timestamped timer, retained cycle, and protection against old snapshots.');

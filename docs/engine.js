@@ -70,20 +70,20 @@ function scenarios(s,now){
  const choice=phases.includes(s.assumedPhase)?s.assumedPhase:phases.length===1?phases[0]:null;
  return {phases,candidates,chosen:choice==null?null:candidates.find(c=>c.phase===choice),conflict:phases.length===0};
 }
-// Server 6583, field observations through 2026-12-24. Bounds are empirical, not guarantees.
+// Server 6583, field observations through 2026-12-28. Bounds are empirical, not guarantees.
 // Preserve all direct map observations independently of timer reports.
 const FIELD_OBSERVATIONS=[
  [152,'04:26',1],[154,'18:28',0],[155,'02:21',0],[155,'03:02',1],
  [157,'04:45',1],[163,'17:33',0],[164,'05:42',1],[167,'04:59',1],
  [169,'16:04',1],[169,'16:53',0],[170,'03:02',0],[170,'04:57',1],
  [175,'16:23',1],[175,'16:50',0],[176,'04:57',0],[176,'05:09',1],
- [178,'12:30',1]
-].map(([day,time,open])=>({day,time,g:game(day,time),open:!!open,source:day===178?'independent-confirmation':'map'}));
-const FIELD_TIMERS=[{day:177,time:'13:00',g:game(177,'13:00'),seconds:104*60+10,kind:'unverified',source:'player-report'}];
+ [178,'12:30',1],[228,'15:41',1]
+].map(([day,time,open])=>({day,time,g:game(day,time),open:!!open,source:day===178?'independent-confirmation':day===228?'user-confirmed-open':'map'}));
+const FIELD_TIMERS=[{day:177,time:'13:00',g:game(177,'13:00'),seconds:104*60+10,kind:'unverified',source:'player-report'},{day:228,time:'15:41',g:game(228,'15:41'),seconds:114*60+51,kind:'close',source:'player-chat-report',at:Date.parse('2026-12-29T02:47:00.703Z'),clockAt:Date.parse('2026-12-29T02:48:24.914Z'),uncertainty:120}];
 // Closing-day direct observations constrain the recurring transition. The timer
 // is not a confirmed shield transition or a wall-clock anchor.
 const closingSamples=FIELD_OBSERVATIONS.filter(o=>mod(o.g,CYCLE)<DAY);
-const FIELD={rate:110.5,minRate:109,maxRate:112,anchor:{g:game(176,'05:09'),at:Date.parse('2026-12-24T18:11:00Z'),source:'witnessed',uncertainty:60},close:[
+const FIELD={rate:110.5,minRate:109,maxRate:112,anchor:{g:game(176,'05:09'),at:Date.parse('2026-12-24T18:11:00Z'),source:'witnessed',uncertainty:60},latestAnchor:{g:game(228,'15:41'),at:Date.parse('2026-12-29T02:48:24.914Z'),source:'observed-clock',uncertainty:120},close:[
  Math.max(...closingSamples.filter(o=>o.open).map(o=>mod(o.g,DAY))),
  Math.min(...closingSamples.filter(o=>!o.open).map(o=>mod(o.g,DAY)))
 ],open:[180,309],observations:FIELD_OBSERVATIONS,timers:FIELD_TIMERS};
@@ -95,6 +95,7 @@ function timerAssessment(report=FIELD_TIMERS[0],config={dayMinutes:FIELD.rate,re
   impliedRate:[report.seconds/60*DAY/(end-report.g),report.seconds/60*DAY/(next-report.g)],
   contradictedIfClosure:!!laterOpen&&laterOpen.g>expiry,kind:report.kind,usedAsTransition:false};
 }
+// Reconcile only newer live readings; a historical snapshot must not rewind a newer observed clock.
 function rateFraction(s){
  if(!s.config?.research)return 0.005;
  const rate=s.config.dayMinutes,b=s.config.rateBounds??s.rateBounds??[FIELD.minRate,FIELD.maxRate];
@@ -140,7 +141,7 @@ function clockUncertainty(s,now){
 // Fresh day reports constrain clock phase, not HH:MM. Rollover intervals give a much tighter anchor.
 function reconcile(s,reading){
  const c=clock(s.config),prev=s.feed,at=reading.at;
- if(!c||prev&&at<=prev.at)return {};
+ if(!c||prev&&at<=prev.at||s.sync&&at<s.sync.at)return {};
  let patch={feed:{...reading,online:true},offline:false,feedIssue:false,needsSync:false};
  const prior=s.sync,delta=prev?at-prev.at:Infinity;
  const reset=prev&&(reading.day<prev.day||reading.day>prev.day+Math.ceil(delta/(c.total*1000))+1||reading.day===prev.day&&delta>c.total*1000);
