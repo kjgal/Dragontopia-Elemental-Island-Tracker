@@ -1,0 +1,12 @@
+name = "dragontopia-server-sync"
+main = "src/index.mjs"
+compatibility_date = "2026-12-24"
+workers_dev = true
+[triggers]
+crons = ["*/2 * * * *"]
+[[durable_objects.bindings]]
+name = "CLOCK"
+class_name = "ClockStore"
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ClockStore"]
