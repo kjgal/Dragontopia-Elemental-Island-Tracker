@@ -37,7 +37,7 @@ function predict(s,now){
  }
  if(s.direct){
  let d=s.direct, remain=d.seconds-elapsed(d,now);
- if(remain>0){if(full&&Math.abs((result.target??0)-(now+remain*1000))>120000){result.windows=[];result.nextOpen=null;result.nextClose=null;result.full=false;}result.state=d.kind==='close'?'open':'closed';result.target=now+remain*1000;result[d.kind==='close'?'nextClose':'nextOpen']=result.target;result.progress=1-remain/d.seconds;result.stale=(now-d.at)/1000>3600||!!d.pauseAt||!!s.needsSync||now<d.at}
+ if(remain>0){if(full&&Math.abs((result.target??0)-(now+remain*1000))>120000){result.windows=[];result.nextOpen=null;result.nextClose=null;result.full=false;}result.state=d.kind==='close'?'open':'closed';result.target=now+remain*1000;result[d.kind==='close'?'nextClose':'nextOpen']=result.target;result.progress=1-remain/d.seconds;result.direct=true;result.stale=!!d.pauseAt||!!s.offline||now<d.at}
  }
  return result;
 }
@@ -195,17 +195,17 @@ function reconcile(s,reading){
  if(prev&&reading.day===prev.day+1&&delta>0&&delta<=10*60000&&!s.offline&&!prior?.pauseAt){
   const b={day:reading.day,at:(prev.at+at)/2,uncertainty:delta/2000};
   const learned=s.configOverride?{}:learnRate(s,b);
-  return {...patch,boundary:b,...learned,sync:{g:(b.day-1)*DAY,at:b.at,source:'rollover',uncertainty:b.uncertainty,downtime:0},drift:false,direct:undefined};
+  return {...patch,boundary:b,...learned,sync:{g:(b.day-1)*DAY,at:b.at,source:'rollover',uncertainty:b.uncertainty,downtime:0},drift:false};
  }
  const estimated=prior?c.toReal(prior.g)+elapsed(prior,at):NaN;
  const uncertainty=prior?clockUncertainty(s,at):Infinity;
  const low=Math.max(start,estimated-uncertainty),high=Math.min(end,estimated+uncertainty);
  if(!prior||reset||s.offline||prior.pauseAt||!Number.isFinite(estimated)||low>=high){
-  return {...patch,boundary:undefined,...(reset||s.offline||prior?.pauseAt?{rateHistory:undefined,rateBounds:undefined,autoRate:undefined}:{}),direct:undefined,drift:!!prior,sync:{g:c.toGame((start+end)/2),at,source:'day-range',uncertainty:c.total/2,downtime:0}};
+  return {...patch,boundary:undefined,...(reset||s.offline||prior?.pauseAt?{rateHistory:undefined,rateBounds:undefined,autoRate:undefined}:{}),...(reset||s.offline?{direct:undefined}:{}),drift:!!prior,sync:{g:c.toGame((start+end)/2),at,source:'day-range',uncertainty:c.total/2,downtime:0}};
  }
  // Do not perpetually re-anchor a precise extrapolated reading just because the API has a new timestamp.
  if(estimated-uncertainty>=start&&estimated+uncertainty<=end)return patch;
- return {...patch,sync:{g:c.toGame((low+high)/2),at,source:'day-range',uncertainty:(high-low)/2,downtime:0},drift:estimated<start||estimated>=end,direct:undefined};
+ return {...patch,sync:{g:c.toGame((low+high)/2),at,source:'day-range',uncertainty:(high-low)/2,downtime:0},drift:estimated<start||estimated>=end};
 }
 // Cloudflare outage intervals contain bounds, not exact stop or restart times.
 const validOutage=o=>o&&Number.isFinite(o.id)&&Number.isFinite(o.startEarliest)&&Number.isFinite(o.startLatest)&&o.startEarliest<=o.startLatest;
@@ -283,4 +283,3 @@ function fieldForecast(s,now){
 const api={DAY,CYCLE,validClock,game,display,clock,elapsed,predict,mod,EST_OPEN,EST_DURATION,possiblePhases,hypothesis,scenarios,anchoredEstimate,FIELD,fieldState,fieldForecast,clockUncertainty,reconcile,timerAssessment,learnRate,rateFraction,pauseForOutage,recoverOutages,archiveClock};
 if(typeof module!=='undefined')module.exports=api;else root.Engine=api;
 })(globalThis);
-
