@@ -74,7 +74,9 @@ async function fetchServer(force=false){
     const recovery=E.recoverOutages(effective(s),entry.row.outages,reading);Object.assign(s,recovery.patch);recovered=recovery.changed;skipBefore=recovery.skipBefore;
    }else if(!s.autoOutage)s.monitorState='online';
    for(const item of entry.row.readings??[]){const [day,at]=item;if(Number.isInteger(day)&&day>=1&&day<=1000000&&Number.isFinite(at)&&at>Math.max(skipBefore,s.feed?.at??0,s.sync?.at??0)&&at<reading.at&&at>=now-12*3600000)applyReading(s,{day,at},now)}
-   applyReading(s,reading,now);s.feedIssue=false;save();
+   applyReading(s,reading,now);
+   if(health&&entry.row.status==='online')Object.assign(s,E.archiveClock(effective(s),entry.row.readings,entry.row.outages,reading));
+   s.feedIssue=false;save();
    autoMessage=label+' · '+(recovered?'Server recovered; clock recalibrated.':s.sync?.source==='rollover'?'Clock estimated from rollover.':s.sync?.source==='day-range'?'Clock range automatically corrected.':'Saved clock cross-checked.');
   }
  }
@@ -140,3 +142,4 @@ function render(){let now=Date.now(),s=state(),actual=E.predict(effective(s),now
  alertUser(s,r,band)
 }
 loadSettings();save();render();setInterval(render,1000);fetchServer(true);setInterval(()=>{if(!document.hidden)fetchServer()},90000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){render();fetchServer()}});window.addEventListener('pageshow',()=>{render();fetchServer(true)});if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+

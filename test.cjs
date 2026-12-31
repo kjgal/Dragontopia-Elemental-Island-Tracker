@@ -101,3 +101,36 @@ const noRepeat=E.recoverOutages({...recovered,...rec},[complete],{day:228,at:t0+
 const missed=E.recoverOutages(initial,[complete],freshReading);assert.equal(missed.patch.sync.downtime,360,'closed-browser outage history applies on return');
 let rollback=E.recoverOutages(stopped,[complete],{day:227,at:t0+480000});let rollbackRec=E.reconcile({...stopped,...rollback.patch},{day:227,at:t0+480000});assert.equal(E.display(rollbackRec.sync.g).day,227);assert.equal(rollbackRec.sync.source,'day-range');
 console.log('Passed: automatic pause, bounded outage recovery, closed-browser history, no duplicate downtime, rollback and rate-learning guard.');
+
+
+// Replay the actual Cloudflare brackets available on each screenshot date.
+// All times are genuine samples captured before the corresponding report.
+const replay=[
+ {day:236,photo:1798566240486,seconds:214*60,rows:[[230,1798527691644],[231,1798527811930],[231,1798534262683],[232,1798534387261],[232,1798540764260],[233,1798540888241],[233,1798547359380],[234,1798547486083],[234,1798554706753],[235,1798554833408],[235,1798561899206],[236,1798562031062],[236,1798566130284]],outages:[]},
+ {day:239,photo:1798591532409,seconds:197*60,rows:[[234,1798554706753],[235,1798554833408],[235,1798561899206],[236,1798562031062],[236,1798569728389],[237,1798569861760],[237,1798577854788],[238,1798577999661],[238,1798585632539],[239,1798585759761]],outages:[]},
+ {day:252,photo:1798681846405,seconds:120*60,rows:[[246,1798639638904],[247,1798639770799],[247,1798646732915],[248,1798646864485],[248,1798653753643],[249,1798653885581],[249,1798660913212],[250,1798661045529],[250,1798670011930],[251,1798670145982],[251,1798677306417],[252,1798677436683],[252,1798681790382]],outages:[{id:1798668051458,startEarliest:1798667641499,startLatest:1798668051458,endEarliest:1798668410980,endLatest:1798668531510}]}
+];
+let nominalError=0,adaptiveError=0;
+for(const x of replay){
+ const last=x.rows.at(-1),reading={day:x.day,at:last[1]};
+ const start={config:fconfig,sync:{g:E.game(x.day,'12:00'),at:reading.at,source:'day-range',uncertainty:3300}};
+ const rebuilt=E.archiveClock(start,x.rows,x.outages,reading);
+ assert.equal(rebuilt.sync.source,'rollover');
+ assert.equal(E.display(rebuilt.sync.g).day,x.day);
+ assert.ok(rebuilt.autoRate>=115&&rebuilt.autoRate<=135);
+ const live={...start,...rebuilt,config:{research:true,dayMinutes:rebuilt.autoRate,rateBounds:rebuilt.rateBounds}};
+ const p=E.fieldForecast(live,x.photo);
+ const measuredOnly=E.fieldForecast({...live,configOverride:true},x.photo);
+ const actual=x.photo+x.seconds*1000;
+ nominalError+=Math.abs(p.nextClose-actual)/60000;
+ adaptiveError+=Math.abs(measuredOnly.nextClose-actual)/60000;
+ assert.ok(p.closeWindow.early<=measuredOnly.closeWindow.mid&&p.closeWindow.late>=measuredOnly.closeWindow.mid);
+ assert.ok(p.departure<p.closeWindow.early);
+ assert.equal(E.display(p.g).day,x.day);
+ assert.deepEqual(E.archiveClock({...start,sync:{...start.sync,source:'manual'}},x.rows,x.outages,reading),{});
+ if(x.day===252){assert.ok(rebuilt.autoRate<125,'do not learn the outage-spanning 152-minute day');assert.ok(rebuilt.sync.uncertainty<90);}
+ console.log('Replay day',x.day,'clock rate',rebuilt.autoRate.toFixed(1),'nominal remaining',((p.nextClose-x.photo)/60000).toFixed(1),'measured-only',((measuredOnly.nextClose-x.photo)/60000).toFixed(1),'chat',x.seconds/60);
+}
+assert.ok(nominalError<adaptiveError);
+assert.equal(E.FIELD.timers.length,5);
+console.log('Approximate chat replay MAE: nominal '+(nominalError/3).toFixed(1)+' min vs measured-only '+(adaptiveError/3).toFixed(1)+' min (not verified transition accuracy).');

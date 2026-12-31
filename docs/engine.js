@@ -80,6 +80,13 @@ const FIELD_OBSERVATIONS=[
  [178,'12:30',1],[228,'15:41',1]
 ].map(([day,time,open])=>({day,time,g:game(day,time),open:!!open,source:day===178?'independent-confirmation':day===228?'user-confirmed-open':'map'}));
 const FIELD_TIMERS=[{day:177,time:'13:00',g:game(177,'13:00'),seconds:104*60+10,kind:'unverified',source:'player-report'},{day:228,time:'15:41',g:game(228,'15:41'),seconds:114*60+51,kind:'close',source:'player-chat-report',at:Date.parse('2026-12-29T02:47:00.703Z'),clockAt:Date.parse('2026-12-29T02:48:24.914Z'),uncertainty:120}];
+// These are chat reports, not witnessed transitions. Photo timestamps bound
+// when the report could have been made; only the last has a reported age.
+FIELD_TIMERS.push(
+ {day:236,time:'13:57',g:game(236,'13:57'),seconds:214*60,kind:'unverified',source:'player-chat-report',photoAt:1798566240486,reportAge:null,websiteMinutes:226},
+ {day:239,seconds:197*60,kind:'unverified',source:'player-chat-report',photoAt:1798591532409,reportAge:null,websiteMinutes:199.5},
+ {day:252,seconds:120*60,kind:'unverified',source:'player-chat-report',photoAt:1798681846405,reportAge:[30,60],websiteMinutes:130.33}
+);
 // Closing-day direct observations constrain the recurring transition. The timer
 // is not a confirmed shield transition or a wall-clock anchor.
 const closingSamples=FIELD_OBSERVATIONS.filter(o=>mod(o.g,CYCLE)<DAY);
@@ -128,6 +135,45 @@ function learnRate(s,b){
   }
  }else if(last.mid>=FIELD.minRate&&last.mid<=FIELD.maxRate)rate=last.mid;
  return {rateHistory:history,autoRate:rate,rateBounds:bounds};
+}
+// Recover independent midnight brackets from the rolling archive, even when
+// the browser was closed during an outage. Never learn a day spanning downtime.
+function archiveClock(s,readings,outages,reading){
+ if(s.configOverride||s.offline||s.sync?.pauseAt||!reading||!Array.isArray(readings))return {};
+ const rows=[...readings,[reading.day,reading.at]].filter(r=>Array.isArray(r)&&Number.isSafeInteger(r[0])&&r[0]>=1&&Number.isFinite(r[1])&&r[1]<=reading.at&&r[1]>=reading.at-12*3600000).sort((a,b)=>a[1]-b[1]);
+ const events=(outages??[]).filter(o=>validOutage(o)&&Number.isFinite(o.endLatest));
+ const crosses=(a,b)=>events.some(o=>o.startEarliest<b&&o.endLatest>a);
+ let brackets=[];
+ for(let i=1;i<rows.length;i++){
+  const [d0,t0]=rows[i-1],[d1,t1]=rows[i];
+  if(d1<d0||d1>d0+1){brackets=[];continue}
+  if(d1===d0+1&&t1>t0&&t1-t0<=600000&&!crosses(t0,t1))
+   brackets.push({day:d1,at:(t0+t1)/2,uncertainty:(t1-t0)/2000});
+ }
+ const last=brackets.at(-1);
+ if(!last||last.day!==reading.day||crosses(last.at-last.uncertainty*1000,reading.at))return {};
+ const intervals=[];
+ for(let i=1;i<brackets.length;i++){
+  const a=brackets[i-1],b=brackets[i],mid=(b.at-a.at)/60000,err=(a.uncertainty+b.uncertainty)/60;
+  if(b.day===a.day+1&&mid>0&&mid-err>0&&!crosses(a.at-a.uncertainty*1000,b.at+b.uncertainty*1000))
+   intervals.push({mid,lo:mid-err,hi:mid+err});
+ }
+ const recent=intervals.slice(-3),old=Number.isFinite(s.autoRate)?s.autoRate:FIELD.rate;
+ let rate=old,bounds=s.rateBounds??[FIELD.minRate,FIELD.maxRate];
+ if(recent.length>=2){
+  const mids=recent.map(x=>x.mid).sort((a,b)=>a-b);
+  // A median resists one laggy day; two compatible days can establish a rate.
+  if(mids.length===3)rate=mids[1];
+  else if(mids[1]-mids[0]<=Math.max(5,mids[0]*0.08))rate=(mids[0]+mids[1])/2;
+  bounds=[Math.min(rate-1.5,...recent.map(x=>x.lo)),Math.max(rate+1.5,...recent.map(x=>x.hi))];
+ }else if(recent.length===1){
+  const x=recent[0];if(x.mid>=FIELD.minRate&&x.mid<=FIELD.maxRate)rate=x.mid;
+  bounds=[Math.min(bounds[0],x.lo,rate-1.5),Math.max(bounds[1],x.hi,rate+1.5)];
+ }
+ if(s.sync&&['manual','observed-clock','witnessed'].includes(s.sync.source)&&s.sync.at>last.at)return {};
+ if(s.direct&&s.direct.at>=last.at)return {};
+ return {autoRate:rate,rateBounds:bounds,boundary:last,rateHistory:brackets.slice(-5),
+  sync:{g:game(last.day,'00:00'),at:last.at,source:'rollover',uncertainty:last.uncertainty,downtime:0},needsSync:false,drift:false};
 }
 function fieldState(g){
  const t=mod(g,CYCLE),c=FIELD.close,o=FIELD.open.map(x=>x+DAY);
@@ -203,9 +249,21 @@ function recoverOutages(s,outages,reading){
 function fieldForecast(s,now){
  const c=clock(s.config);
  if(!s.sync||!c)return null;
- const r=predict({...s,open:null,close:null,direct:null},now),g=r.g,phase=mod(g,CYCLE),base=g-phase;
- const uncertainty=clockUncertainty(s,now),local=x=>now+(c.toReal(x)-c.toReal(g))*1000;
- const toWindow=(a,b)=>{const mid=(a+b)/2,extra=uncertainty*1000+Math.abs(local(mid)-now)*rateFraction(s);return {early:local(a)-extra,late:local(b)+extra,mid:local(mid)}};
+ const r=predict({...s,open:null,close:null,direct:null},now),measuredG=r.g;
+ // The measured rate estimates HH:MM. Recent chat reports do not support
+ // extrapolating that same variable rate to shield events. Use the historical
+ // nominal clock as the point forecast from a genuine midnight, and include
+ // the measured-clock alternative in the uncertainty window.
+ const useNominal=s.config.research&&!s.configOverride&&s.sync.source==='rollover'&&!s.sync.pauseAt&&!s.offline&&!s.sync.downtime;
+ const nominal=useNominal?clock({dayMinutes:FIELD.rate}):c;
+ const g=useNominal?nominal.toGame(nominal.toReal(s.sync.g)+elapsed(s.sync,now)):measuredG;
+ const phase=mod(g,CYCLE),base=g-phase;
+ const uncertainty=clockUncertainty(s,now),local=x=>now+(nominal.toReal(x)-nominal.toReal(g))*1000;
+ const measuredLocal=x=>now+(c.toReal(x)-c.toReal(measuredG))*1000;
+ const toWindow=(a,b)=>{const mid=(a+b)/2,extra=uncertainty*1000+Math.abs(measuredLocal(mid)-now)*rateFraction(s);
+  const nominalExtra=(s.sync.uncertainty??0)*1000+(Math.abs(elapsed(s.sync,now))*1000+Math.abs(local(mid)-now))*((FIELD.maxRate-FIELD.rate)/FIELD.rate);
+  return {early:Math.min(local(a)-(useNominal?nominalExtra:extra),measuredLocal(a)-extra),late:Math.max(local(b)+(useNominal?nominalExtra:extra),measuredLocal(b)+extra),mid:local(mid)}};
+
  const close0=base+FIELD.close[0],close1=base+FIELD.close[1],open0=base+DAY+FIELD.open[0],open1=base+DAY+FIELD.open[1];
  // The midpoint gives a useful countdown. Always expose the full uncertainty interval.
  const closeMid=(close0+close1)/2,openMid=(open0+open1)/2;
@@ -222,6 +280,7 @@ function fieldForecast(s,now){
  const windows=[];for(let i=0;i<5;i++){const a=nextO+i*CYCLE,b=a+close0+CYCLE-open0;windows.push({day:display(a).day,openWindow:toWindow(a,a+open1-open0),closeWindow:toWindow(b,b+close1-close0)})}
  return {...r,state,transition,stale,full:true,field:true,uncertainty,target:Math.max(now,transition?targetWindow.late:targetWindow.mid),targetWindow,nextOpen:activeOpen.mid,nextClose:activeClose.mid,openWindow:activeOpen,closeWindow:activeClose,departure:activeClose.early-900000,windows};
 }
-const api={DAY,CYCLE,validClock,game,display,clock,elapsed,predict,mod,EST_OPEN,EST_DURATION,possiblePhases,hypothesis,scenarios,anchoredEstimate,FIELD,fieldState,fieldForecast,clockUncertainty,reconcile,timerAssessment,learnRate,rateFraction,pauseForOutage,recoverOutages};
+const api={DAY,CYCLE,validClock,game,display,clock,elapsed,predict,mod,EST_OPEN,EST_DURATION,possiblePhases,hypothesis,scenarios,anchoredEstimate,FIELD,fieldState,fieldForecast,clockUncertainty,reconcile,timerAssessment,learnRate,rateFraction,pauseForOutage,recoverOutages,archiveClock};
 if(typeof module!=='undefined')module.exports=api;else root.Engine=api;
 })(globalThis);
+
