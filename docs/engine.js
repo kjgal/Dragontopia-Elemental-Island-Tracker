@@ -70,7 +70,7 @@ function scenarios(s,now){
  const choice=phases.includes(s.assumedPhase)?s.assumedPhase:phases.length===1?phases[0]:null;
  return {phases,candidates,chosen:choice==null?null:candidates.find(c=>c.phase===choice),conflict:phases.length===0};
 }
-// Server 6583, field observations through 2026-12-28. Bounds are empirical, not guarantees.
+// Server 6583, field observations through 2026-12-31. Bounds are empirical, not guarantees.
 // Preserve all direct map observations independently of timer reports.
 const FIELD_OBSERVATIONS=[
  [152,'04:26',1],[154,'18:28',0],[155,'02:21',0],[155,'03:02',1],
@@ -89,11 +89,14 @@ FIELD_TIMERS.push(
 );
 // Closing-day direct observations constrain the recurring transition. The timer
 // is not a confirmed shield transition or a wall-clock anchor.
+// This map check contradicts the old closed interval. It is neither an
+// observed transition nor proof the shield stayed down continuously.
+const mapCheck={day:262,time:'23:45',g:game(262,'23:45'),open:true,source:'map'};
 const closingSamples=FIELD_OBSERVATIONS.filter(o=>mod(o.g,CYCLE)<DAY);
 const FIELD={rate:110.5,minRate:109,maxRate:112,anchor:{g:game(176,'05:09'),at:Date.parse('2026-12-24T18:11:00Z'),source:'witnessed',uncertainty:60},latestAnchor:{g:game(228,'15:41'),at:Date.parse('2026-12-29T02:48:24.914Z'),source:'observed-clock',uncertainty:120},close:[
  Math.max(...closingSamples.filter(o=>o.open).map(o=>mod(o.g,DAY))),
  Math.min(...closingSamples.filter(o=>!o.open).map(o=>mod(o.g,DAY)))
-],open:[180,309],observations:FIELD_OBSERVATIONS,timers:FIELD_TIMERS};
+],open:[180,309],observations:[...FIELD_OBSERVATIONS,mapCheck],mapCheck,timers:FIELD_TIMERS};
 function timerAssessment(report=FIELD_TIMERS[0],config={dayMinutes:FIELD.rate,research:true}){
  const c=clock(config),base=report.g-mod(report.g,CYCLE),next=base+FIELD.close[0]+CYCLE*(mod(report.g,CYCLE)>=FIELD.close[0]?1:0);
  const end=next+FIELD.close[1]-FIELD.close[0],expiry=c.toGame(c.toReal(report.g)+report.seconds);
