@@ -153,9 +153,10 @@ function render(){let now=Date.now(),s=state(),actual=E.predict(effective(s),now
  const checked=unconfirmed&&s.openCheck&&s.openCheck.at<=now&&now<s.openCheck.until&&s.openCheck.at>(s.outageHandledAt||0)&&s.openCheck.at>(s.direct?.at||0);
  show('stillOpenBtn',!!unconfirmed&&!checked&&!mapConflict);
  if(checked||mapConflict){
-  status='Last seen open';scene='unknown';
-  text('count','--:--:--');text('countLabel','Closing time unknown');
-  text('confidence',checked?'Shield down at '+fmtTime(s.openCheck.at):'Shield down · Day '+E.FIELD.mapCheck.day+' at '+E.FIELD.mapCheck.time);
+  const last=mapConflict&&r.g>=E.FIELD.closedCheck.g?E.FIELD.closedCheck:E.FIELD.mapCheck;
+  status=last.open?'Last seen open':'Last seen closed';scene='unknown';
+  text('count','--:--:--');text('countLabel',last.open?'Closing time unknown':'Reopening time unknown');
+  text('confidence',checked&&last.open?'Shield down at '+fmtTime(s.openCheck.at):'Shield '+(last.open?'down':'up')+' · Day '+last.day+' at '+last.time);
   text('warning','The map conflicts with the forecast. Check in game before traveling.');show('warning',true);
  }else if(unconfirmed){
   status='Closure unconfirmed';scene='unknown';
