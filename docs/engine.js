@@ -102,6 +102,7 @@ FIELD_TIMERS.push({seconds:150*60+12,kind:'close',source:'shutdown-hud',photoAt:
 FIELD_TIMERS.push({seconds:142*60+3,kind:'close',source:'player-hud-report',receivedAt:Date.parse('2027-01-01T19:38:47Z'),reportAge:null});
 // Minutes only, no exact seconds or measured sampling time.
 FIELD_TIMERS.push({seconds:134*60,precision:'approximate-minute',kind:'close',source:'player-hud-report',receivedAt:1798833027229,reportAge:null});
+FIELD_TIMERS.push({seconds:128*60+50,kind:'close',source:'player-hud-report',receivedAt:1798833480056,reportAge:null});
 const closingSamples=FIELD_OBSERVATIONS.filter(o=>mod(o.g,CYCLE)<DAY);
 const FIELD={rate:110.5,minRate:109,maxRate:112,anchor:{g:game(176,'05:09'),at:Date.parse('2026-12-24T18:11:00Z'),source:'witnessed',uncertainty:60},latestAnchor:{g:game(228,'15:41'),at:Date.parse('2026-12-29T02:48:24.914Z'),source:'observed-clock',uncertainty:120},close:[
  Math.max(...closingSamples.filter(o=>o.open).map(o=>mod(o.g,DAY))),
