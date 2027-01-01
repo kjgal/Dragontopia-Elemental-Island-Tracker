@@ -90,8 +90,11 @@ function toggleObs(){let b=['open','close'].includes(obsKind);show('timerFields'
 $('obsForm').onsubmit=e=>{e.preventDefault();let s=state(),now=Date.now(),timer=['open','close'].includes(obsKind),kind=obsKind==='open'||obsKind==='opened'?'open':'close',d=$('obsDay').value,t=$('obsTime').value,has=d!==''||t!=='',seconds=+$('mins').value*60+ +$('secs').value;
  if(has&&!E.validClock(d,t)||!timer&&!has){text('obsError','Enter the observed game day and time.');return}
  if(timer&&($('mins').value.trim()===''||$('secs').value.trim()===''||!Number.isFinite(seconds)||seconds<=0||+ $('secs').value>59||seconds>604800)){text('obsError','Enter a valid positive timer, with seconds from 0–59.');return}
- let g=has?E.game(d,t):null,c=E.clock(cfg(s));if(has){setSync(g,now);s[kind]={g:timer?c.toGame(c.toReal(g)+seconds):g,at:now,method:timer?'timer':'transition'}}
- if(timer)s.direct={kind,seconds,at:now,downtime:0};else delete s.direct;
+ let g=has?E.game(d,t):null,c=E.clock(cfg(s));
+ const shutdown=timer&&kind==='close',previous=s.direct;
+ if(has){setSync(g,now);if(!shutdown)s[kind]={g:timer?c.toGame(c.toReal(g)+seconds):g,at:now,method:timer?'timer':'transition'}}
+ if(timer)s.direct=shutdown?E.shutdownReading(previous,seconds,now):{kind,seconds,at:now,downtime:0};else delete s.direct;
+ s.lastObservation=now;
  s.needsSync=false;s.drift=false;save();demo='live';text('obsError','Observation saved.');render()
 };
 $('speedForm').onsubmit=e=>{e.preventDefault();let d=+$('rate').value,n=+$('nightRate').value,a=$('dawn').value,b=$('dusk').value;let c={dayMinutes:d};if(!(d>0&&d<=14400)){text('speedError','Enter a valid positive duration.');return}if(clockModel==='segmented'){if(!(n>0&&n<=14400)||!E.validClock(1,a)||!E.validClock(1,b)||E.game(1,a)>=E.game(1,b)){text('speedError','Enter night duration and dawn before dusk.');return}Object.assign(c,{nightMinutes:n,dawn:E.game(1,a),dusk:E.game(1,b)})}state().config=c;state().needsSync=!!state().sync;save();text('speedError','Speed saved. Resynchronize the clock.');render()};
@@ -139,7 +142,17 @@ $('shutdownBtn').onclick=()=>{
  $('mins').focus();
  panel.scrollIntoView({block:'center'});
 };
-function render(){let now=Date.now(),s=state(),actual=E.predict(effective(s),now),sc=E.scenarios(effective(s),now),anchored=E.anchoredEstimate(effective(s),now),field=db.server===DEFAULT?E.fieldForecast(effective(s),now):null,r=(actual.direct&&!actual.stale?actual:null)??field??(actual.target==null&&actual.g!=null?(anchored??sc.chosen??actual):actual),paused=!!(s.autoOutage||s.sync?.pauseAt||s.direct?.pauseAt),remain=r.target==null?null:r.target-now,warningRemain=r.field?r.closeWindow.early-now:remain,band=(r.state==='open'||r.transition==='closing')&&warningRemain!==null&&warningRemain<=900000?warningRemain<=300000?5:warningRemain<=600000?10:15:null;
+function render(){let now=Date.now(),s=state();
+ if(db.server===DEFAULT&&demo==='live'&&!s.cycle273Checked){
+  const fit=E.cycleReading(now);
+  if(fit){
+   s.cycle273Checked=true;
+   if(!s.offline&&!s.autoOutage&&!s.sync?.pauseAt&&!s.direct?.pauseAt&&
+      Math.max(s.outageHandledAt||0,s.direct?.at||0,s.lastObservation||0,s.open?.at||0,s.close?.at||0)<fit.at)s.direct=fit;
+   save();
+  }
+ }
+ let actual=E.predict(effective(s),now),sc=E.scenarios(effective(s),now),anchored=E.anchoredEstimate(effective(s),now),field=db.server===DEFAULT?E.fieldForecast(effective(s),now):null,r=(actual.direct&&!actual.stale?actual:null)??field??(actual.target==null&&actual.g!=null?(anchored??sc.chosen??actual):actual),paused=!!(s.autoOutage||s.sync?.pauseAt||s.direct?.pauseAt),remain=r.target==null?null:r.target-now,warningRemain=r.field?r.closeWindow.early-now:remain,band=(r.state==='open'||r.transition==='closing')&&warningRemain!==null&&warningRemain<=900000?warningRemain<=300000?5:warningRemain<=600000?10:15:null;
  const comparing=!field&&actual.target==null&&!r.assumed&&actual.g!=null&&!paused&&sc.candidates.length>0, nextPossible=comparing?Math.min(...sc.candidates.map(c=>c.nextOpen??Infinity)):null;
  show('forecastBtn',demo==='live'&&(!field&&(!actual.full||r.assumed)));text('forecastBtn',r.assumed?'✧ Review active hypothesis':'✧ Explore estimated cycles');
  let status=paused?'Server offline':r.state==='open'?'Shield down · estimated':r.state==='closed'?'Shield up · estimated':'Status unverified';let scene=r.state==='open'?band===5?'imminent':band?'closing':'open':r.state==='closed'?remain!==null&&remain<900000?'opening':'closed':'unknown';
@@ -148,7 +161,8 @@ function render(){let now=Date.now(),s=state(),actual=E.predict(effective(s),now
  if(demo!=='live'){scene=demo;status={open:'Island open',closed:'Shield active',opening:'Opening soon',closing:'Closing soon',imminent:'Imminent closure'}[demo];text('count','--:--:--');text('countLabel','Illustration only');text('confidence','Artwork preview · Not live');show('warning',false)}
  else {text('count',remain!==null&&!paused?duration(remain):comparing&&!r.stale&&Number.isFinite(nextPossible)?duration(nextPossible-now):'--:--:--');text('countLabel',paused?'Saved clock paused':r.field?(r.transition?'Estimated window ends in':r.state==='open'?'Until expected closure':'Until expected opening'):r.state==='open'?'Until shield returns':r.state==='closed'?'Until shield drops':comparing?'Until earliest modeled opening':'Opening phase not established');text('confidence',r.field?(r.stale?'Clock uncertain · resync advised':s.feedIssue?'Feed unavailable · saved estimate':'Field estimate · verify shield')+' · '+Math.ceil(r.uncertainty/60)+' min clock margin':r.assumed?(r.basis==='reported-phase'?'Reported phase · duration estimated':'Unverified phase')+' · '+(r.stale?'clock stale':'verify shield'):comparing?'3-day interval · '+sc.phases.length+' plausible phases'+(r.stale?' · clock stale':''):r.target==null?'Timing not verified':r.stale?'Stale estimate · verify in game':r.full?(s.open?.method==='reported'||s.close?.method==='reported'?'Reported timings · verify in game':'Calibrated estimate · verify in game'):'Observed timer · estimate');let w=paused?(s.autoOutage?'Clock paused · automatically resumes with fresh server data.':'Server marked offline. Resync after restart.'):r.stale&&r.target!=null?'Clock uncertainty is high. Verify shield in game.':r.field&&r.transition?'Transition may occur now · verify shield.':band?'⚠ '+band+' minute '+(r.assumed?'hypothetical ':'')+'closure warning · leave early.':'';text('warning',w);show('warning',!!w)}
  const unconfirmed=demo==='live'&&!paused&&r.field&&r.state==='closed'&&!r.transition;
- show('shutdownBtn',demo==='live'&&!paused&&!r.direct);
+ show('shutdownBtn',demo==='live'&&!paused&&(!r.direct||r.state==='open'));
+ text('shutdownBtn',r.direct?'Update Shutdown timer':'Enter Shutdown timer');
  const mapConflict=demo==='live'&&!paused&&r.field&&r.g>=E.FIELD.mapCheck.g&&r.g<E.FIELD.mapCheck.day*E.DAY+E.FIELD.open[1];
  const checked=unconfirmed&&s.openCheck&&s.openCheck.at<=now&&now<s.openCheck.until&&s.openCheck.at>(s.outageHandledAt||0)&&s.openCheck.at>(s.direct?.at||0);
  show('stillOpenBtn',!!unconfirmed&&!checked&&!mapConflict);
@@ -167,6 +181,11 @@ function render(){let now=Date.now(),s=state(),actual=E.predict(effective(s),now
  if(r.direct&&!paused&&demo==='live'){
   text('countLabel',r.state==='open'?'Until shutdown':'Until opening');
   text('confidence','Using your in-game countdown');
+  if(r.rate){
+   text('countLabel','Estimated real time until shutdown');
+   text('confidence','Estimated game timer '+Math.floor(Math.ceil(r.hudSeconds)/60)+':'+String(Math.ceil(r.hudSeconds)%60).padStart(2,'0')+' · '+Math.round(r.rate*100)+'% speed');
+   if(!band){text('warning','Timing can change. Check the shield before traveling.');show('warning',true)}
+  }
  }
  text('status',status);$('statusDot').className='status-dot '+(scene==='open'?'open':scene==='closed'||scene==='opening'?'closed':scene==='closing'||scene==='imminent'?'alert':'');Scene.set(scene);show('dragonCompanion',!!s.companionPreview);$('dragonCompanion').dataset.state=scene;$('companionToggle').setAttribute('aria-pressed',String(!!s.companionPreview));text('companionToggle',s.companionPreview?'Hide dragon companion':'Preview dragon companion');show('demoLabel',demo!=='live'||scene==='unknown'||r.assumed);text('demoLabel',demo!=='live'?'ART PREVIEW · NOT LIVE':r.assumed?'ESTIMATE · NOT LIVE':'ILLUSTRATION · STATUS UNKNOWN');
  text('serverName',db.server);let p=r.g==null?null:E.display(r.g),fresh=s.feed&&now-s.feed.at<15*60000;if(s.sync&&p)text('gameClock','Day '+(fresh&&s.needsSync?s.feed.day:p.day)+' · '+(fresh&&s.needsSync?'--:--':p.time+' est.'));else if(fresh)text('gameClock','Day '+s.feed.day+' · --:--');else text('gameClock','Awaiting sync');
