@@ -96,6 +96,8 @@ const mapCheck={day:262,time:'23:45',g:game(262,'23:45'),open:true,source:'map'}
 const closedCheck={day:263,time:'04:34',g:game(263,'04:34'),open:false,source:'map'};
 // Open by this reading. The player reported a recent opening, with no exact transition time.
 const recentOpen={day:273,time:'02:16',g:game(273,'02:16'),open:true,source:'map',reportedOpeningAge:'a few minutes',photoAt:1798828141946};
+// Direct HUD reading. The game clock was not visible in this photo.
+FIELD_TIMERS.push({seconds:150*60+12,kind:'close',source:'shutdown-hud',photoAt:1798831631298});
 const closingSamples=FIELD_OBSERVATIONS.filter(o=>mod(o.g,CYCLE)<DAY);
 const FIELD={rate:110.5,minRate:109,maxRate:112,anchor:{g:game(176,'05:09'),at:Date.parse('2026-12-24T18:11:00Z'),source:'witnessed',uncertainty:60},latestAnchor:{g:game(228,'15:41'),at:Date.parse('2026-12-29T02:48:24.914Z'),source:'observed-clock',uncertainty:120},close:[
  Math.max(...closingSamples.filter(o=>o.open).map(o=>mod(o.g,DAY))),
