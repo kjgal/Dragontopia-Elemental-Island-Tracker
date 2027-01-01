@@ -15,6 +15,17 @@ function clock(config){
  return {toReal,toGame,total};
 }
 function elapsed(s,now){return (now-s.at)/1000-(s.downtime||0)-(s.pauseAt?Math.max(0,now-s.pauseAt)/1000:0)}
+// Fit only a falling Shutdown countdown in the same uninterrupted session.
+// HUD seconds are independent of the day clock. Never carry a rate into a new cycle.
+function shutdownReading(previous,seconds,at){
+ const next={kind:'close',seconds,at,downtime:0};
+ if(!previous||previous.kind!=='close'||previous.pauseAt||previous.downtime||
+    at<=previous.at||seconds>=previous.seconds||elapsed(previous,at)>=previous.seconds/(previous.rate||1))return next;
+ const span=elapsed(previous,at),rate=(previous.seconds-seconds)/span;
+ if(span>=300&&rate>=0.25&&rate<=1.25)next.rate=rate;
+ else if(span<300&&previous.rate)next.rate=previous.rate;
+ return next;
+}
 function predict(s,now){
  let c=clock(s.config),g=s.sync&&c?c.toGame(c.toReal(s.sync.g)+elapsed(s.sync,now)):s.sync?.g??null;
  let age=s.sync?(now-s.sync.at)/1000:Infinity, stale=age>3600||age<0||!!s.sync?.pauseAt||!!s.needsSync;
@@ -36,8 +47,13 @@ function predict(s,now){
  for(const [key,point] of [['nextOpen',open],['nextClose',close]])if(Number.isFinite(point)){let n=point+(Math.floor((g-point)/CYCLE)+1)*CYCLE;result[key]=local(n)}
  }
  if(s.direct){
- let d=s.direct, remain=d.seconds-elapsed(d,now);
- if(remain>0){if(full&&Math.abs((result.target??0)-(now+remain*1000))>120000){result.windows=[];result.nextOpen=null;result.nextClose=null;result.full=false;}result.state=d.kind==='close'?'open':'closed';result.target=now+remain*1000;result[d.kind==='close'?'nextClose':'nextOpen']=result.target;result.progress=1-remain/d.seconds;result.direct=true;result.stale=!!d.pauseAt||!!s.offline||now<d.at}
+ let d=s.direct, rate=d.kind==="close"&&d.rate>0?d.rate:1, remain=d.seconds/rate-elapsed(d,now);
+ if(remain>0){if(full&&Math.abs((result.target??0)-(now+remain*1000))>120000){result.windows=[];result.nextOpen=null;result.nextClose=null;result.full=false;}result.state=d.kind==='close'?'open':'closed';result.target=now+remain*1000;result[d.kind==='close'?'nextClose':'nextOpen']=result.target;result.progress=1-remain*rate/d.seconds;
+ if(d.rate&&d.kind==='close'){
+  result.rate=rate;result.hudSeconds=d.seconds-elapsed(d,now)*rate;
+  result.nextOpen=null;result.windows=[];result.full=false;
+ }
+ result.direct=true;result.stale=!!d.pauseAt||!!s.offline||now<d.at}
  }
  return result;
 }
@@ -103,6 +119,19 @@ FIELD_TIMERS.push({seconds:142*60+3,kind:'close',source:'player-hud-report',rece
 // Minutes only, no exact seconds or measured sampling time.
 FIELD_TIMERS.push({seconds:134*60,precision:'approximate-minute',kind:'close',source:'player-hud-report',receivedAt:1798833027229,reportAge:null});
 FIELD_TIMERS.push({seconds:128*60+50,kind:'close',source:'player-hud-report',receivedAt:1798833480056,reportAge:null});
+// Server 6583 only. Check both segments before using the longer baseline.
+function cycleReading(now){
+ const first=FIELD_TIMERS.find(x=>x.photoAt===1798831631298);
+ const middle=FIELD_TIMERS.find(x=>x.receivedAt===1798832327000);
+ const last=FIELD_TIMERS.find(x=>x.receivedAt===1798833480056);
+ if(!first||!middle||!last||now<last.receivedAt)return null;
+ const start=shutdownReading(null,first.seconds,first.photoAt);
+ const mid=shutdownReading(start,middle.seconds,middle.receivedAt);
+ const end=shutdownReading(mid,last.seconds,last.receivedAt);
+ if(!mid.rate||!end.rate||Math.abs(mid.rate-end.rate)>0.05)return null;
+ const fit=shutdownReading(start,last.seconds,last.receivedAt);
+ return fit.rate&&elapsed(fit,now)<fit.seconds/fit.rate?fit:null;
+}
 const closingSamples=FIELD_OBSERVATIONS.filter(o=>mod(o.g,CYCLE)<DAY);
 const FIELD={rate:110.5,minRate:109,maxRate:112,anchor:{g:game(176,'05:09'),at:Date.parse('2026-12-24T18:11:00Z'),source:'witnessed',uncertainty:60},latestAnchor:{g:game(228,'15:41'),at:Date.parse('2026-12-29T02:48:24.914Z'),source:'observed-clock',uncertainty:120},close:[
  Math.max(...closingSamples.filter(o=>o.open).map(o=>mod(o.g,DAY))),
@@ -215,7 +244,7 @@ function reconcile(s,reading){
  const uncertainty=prior?clockUncertainty(s,at):Infinity;
  const low=Math.max(start,estimated-uncertainty),high=Math.min(end,estimated+uncertainty);
  if(!prior||reset||s.offline||prior.pauseAt||!Number.isFinite(estimated)||low>=high){
-  return {...patch,boundary:undefined,...(reset||s.offline||prior?.pauseAt?{rateHistory:undefined,rateBounds:undefined,autoRate:undefined}:{}),...(reset||s.offline?{direct:undefined}:{}),drift:!!prior,sync:{g:c.toGame((start+end)/2),at,source:'day-range',uncertainty:c.total/2,downtime:0}};
+  return {...patch,boundary:undefined,...(reset||s.offline||prior?.pauseAt?{rateHistory:undefined,rateBounds:undefined,autoRate:undefined}:{}),...(s.offline||reset&&at>(s.direct?.at??0)?{direct:undefined}:{}),drift:!!prior,sync:{g:c.toGame((start+end)/2),at,source:'day-range',uncertainty:c.total/2,downtime:0}};
  }
  // Do not perpetually re-anchor a precise extrapolated reading just because the API has a new timestamp.
  if(estimated-uncertainty>=start&&estimated+uncertainty<=end)return patch;
@@ -237,7 +266,7 @@ function recoverOutages(s,outages,reading){
  const patch={monitorState:'online',autoOutage:undefined,outageHandledAt:Math.max(handled,...unseen.map(o=>o.endLatest)),offline:false,feedIssue:false};
  if(!affected.length&&!s.autoOutage)return {patch,skipBefore:0,changed:false};
  // Reset rollover brackets: never learn a slower clock from a shutdown or restart.
- Object.assign(patch,{boundary:undefined,rateHistory:undefined,feed:undefined,direct:undefined,needsSync:false});
+ Object.assign(patch,{boundary:undefined,rateHistory:undefined,feed:undefined,...(s.autoOutage||affected.some(o=>o.endLatest>(s.direct?.at??0))?{direct:undefined}:{}),needsSync:false});
  if(s.sync){
   let sync={...s.sync};if(s.autoOutage)delete sync.pauseAt;
   let extra=0,downtime=0;
@@ -294,6 +323,6 @@ function fieldForecast(s,now){
  const windows=[];for(let i=0;i<5;i++){const a=nextO+i*CYCLE,b=a+close0+CYCLE-open0;windows.push({day:display(a).day,openWindow:toWindow(a,a+open1-open0),closeWindow:toWindow(b,b+close1-close0)})}
  return {...r,state,transition,stale,full:true,field:true,uncertainty,target:Math.max(now,transition?targetWindow.late:targetWindow.mid),targetWindow,nextOpen:activeOpen.mid,nextClose:activeClose.mid,openWindow:activeOpen,closeWindow:activeClose,departure:activeClose.early-900000,windows};
 }
-const api={DAY,CYCLE,validClock,game,display,clock,elapsed,predict,mod,EST_OPEN,EST_DURATION,possiblePhases,hypothesis,scenarios,anchoredEstimate,FIELD,fieldState,fieldForecast,clockUncertainty,reconcile,timerAssessment,learnRate,rateFraction,pauseForOutage,recoverOutages,archiveClock};
+const api={shutdownReading,cycleReading,DAY,CYCLE,validClock,game,display,clock,elapsed,predict,mod,EST_OPEN,EST_DURATION,possiblePhases,hypothesis,scenarios,anchoredEstimate,FIELD,fieldState,fieldForecast,clockUncertainty,reconcile,timerAssessment,learnRate,rateFraction,pauseForOutage,recoverOutages,archiveClock};
 if(typeof module!=='undefined')module.exports=api;else root.Engine=api;
 })(globalThis);
