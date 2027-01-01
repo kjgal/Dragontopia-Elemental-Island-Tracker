@@ -70,7 +70,7 @@ function scenarios(s,now){
  const choice=phases.includes(s.assumedPhase)?s.assumedPhase:phases.length===1?phases[0]:null;
  return {phases,candidates,chosen:choice==null?null:candidates.find(c=>c.phase===choice),conflict:phases.length===0};
 }
-// Server 6583, field observations through 2026-12-31. Bounds are empirical, not guarantees.
+// Server 6583, field observations through 2027-01-01. Bounds are empirical, not guarantees.
 // Preserve all direct map observations independently of timer reports.
 const FIELD_OBSERVATIONS=[
  [152,'04:26',1],[154,'18:28',0],[155,'02:21',0],[155,'03:02',1],
@@ -94,11 +94,13 @@ FIELD_TIMERS.push(
 const mapCheck={day:262,time:'23:45',g:game(262,'23:45'),open:true,source:'map'};
 // Upper bound only. The actual closure falls between these two checks.
 const closedCheck={day:263,time:'04:34',g:game(263,'04:34'),open:false,source:'map'};
+// Open by this reading. The player reported a recent opening, with no exact transition time.
+const recentOpen={day:273,time:'02:16',g:game(273,'02:16'),open:true,source:'map',reportedOpeningAge:'a few minutes',photoAt:1798828141946};
 const closingSamples=FIELD_OBSERVATIONS.filter(o=>mod(o.g,CYCLE)<DAY);
 const FIELD={rate:110.5,minRate:109,maxRate:112,anchor:{g:game(176,'05:09'),at:Date.parse('2026-12-24T18:11:00Z'),source:'witnessed',uncertainty:60},latestAnchor:{g:game(228,'15:41'),at:Date.parse('2026-12-29T02:48:24.914Z'),source:'observed-clock',uncertainty:120},close:[
  Math.max(...closingSamples.filter(o=>o.open).map(o=>mod(o.g,DAY))),
  Math.min(...closingSamples.filter(o=>!o.open).map(o=>mod(o.g,DAY)))
-],open:[180,309],observations:[...FIELD_OBSERVATIONS,mapCheck,closedCheck],mapCheck,closedCheck,timers:FIELD_TIMERS};
+],open:[180,309],observations:[...FIELD_OBSERVATIONS,mapCheck,closedCheck,recentOpen],mapCheck,closedCheck,timers:FIELD_TIMERS};
 function timerAssessment(report=FIELD_TIMERS[0],config={dayMinutes:FIELD.rate,research:true}){
  const c=clock(config),base=report.g-mod(report.g,CYCLE),next=base+FIELD.close[0]+CYCLE*(mod(report.g,CYCLE)>=FIELD.close[0]?1:0);
  const end=next+FIELD.close[1]-FIELD.close[0],expiry=c.toGame(c.toReal(report.g)+report.seconds);
